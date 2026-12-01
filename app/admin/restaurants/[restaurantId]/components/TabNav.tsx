@@ -9,6 +9,7 @@ const TABS = [
   { label: 'Informazioni', suffix: '' },
   { label: 'Menu',         suffix: '/menus' },
   { label: 'Personalizzazione', suffix: '/stile' },
+  { label: 'Cestino', suffix: '/cestino' },
 ]
 
 export default function TabNav({ restaurantId }: Props) {
