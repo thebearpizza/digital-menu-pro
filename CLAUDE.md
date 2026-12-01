@@ -139,6 +139,10 @@ Il PDF (gestionale: "Scarica PDF" del menu e "tutti i menu" del ristorante) usa 
 
 Testo per categoria e per menu in `menus.text_content.categories` (`lib/categoryText.ts`; salvataggio e traduzione automatica in `lib/categoryTextSave.ts`). Modo breve (sotto il titolo) o pagina intera (titolo + testo prima dei piatti; la prima foto/video della categoria diventa lo sfondo velato, i video con l'immagine d'attesa). Si scrive dal ⋮ della categoria o nella Personalizzazione; l'aspetto in `MenuStyle.categoryText`. Rinomina/elimina categoria spostano/tolgono la descrizione.
 
+### Cestino (`app/admin/restaurants/[restaurantId]/cestino/`)
+
+Ogni piatto eliminato (gestionale, bot Telegram) finisce in `dish_trash` tramite il trigger `dishes_to_trash` (non quelli eliminati insieme al loro menu o ristorante). Ripristino con la funzione `restore_trashed_dish` (permessi di chi la chiama); dopo 90 giorni li cancella il job pg_cron `purge-dish-trash`.
+
 ### Excel import/export (`app/admin/.../menus/[menuId]/ExcelImportExport.tsx`)
 
 - **Export** — Scarica foglio Excel con piatti (nome, descrizione, prezzo, categoria, allergeni)

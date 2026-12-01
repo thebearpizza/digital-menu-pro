@@ -630,7 +630,7 @@ export default function DishList({
 
   async function handleBulkDelete() {
     const ids = Array.from(selectedIds)
-    if (!confirm(`Eliminare ${ids.length} ${ids.length === 1 ? 'piatto' : 'piatti'}? L'operazione non è reversibile.`)) return
+    if (!confirm(`Eliminare ${ids.length} ${ids.length === 1 ? 'piatto' : 'piatti'}? ${ids.length === 1 ? 'Resterà' : 'Resteranno'} nel Cestino per 90 giorni.`)) return
     setBulkDeleting(true)
     try {
       await bulkDeleteDishes(restaurantId, menuId, ids)
@@ -863,7 +863,7 @@ export default function DishList({
   async function handleDeleteCategory(cat: string) {
     const count = byCategory[cat]?.length ?? 0
     const msg = count > 0
-      ? `Eliminare la categoria "${cat}" e i ${count} piatti che contiene? L'operazione non è reversibile.`
+      ? `Eliminare la categoria "${cat}" e i ${count} piatti che contiene? I piatti resteranno nel Cestino per 90 giorni.`
       : `Eliminare la categoria vuota "${cat}"?`
     if (!confirm(msg)) return
     const newCats = categories.filter(c => c !== cat)
@@ -901,7 +901,7 @@ export default function DishList({
   // ── Dish CRUD ───────────────────────────────────────────────────────────────
 
   async function handleDelete(dish: Dish) {
-    if (!confirm(`Eliminare "${dish.name}"?`)) return
+    if (!confirm(`Eliminare "${dish.name}"? Resterà nel Cestino per 90 giorni.`)) return
     setDeletingId(dish.id)
     try {
       await deleteDish(restaurantId, menuId, dish.id)
