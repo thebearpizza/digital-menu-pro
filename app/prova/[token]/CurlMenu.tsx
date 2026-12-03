@@ -31,7 +31,7 @@ import { holdTint } from './tint'
 import { warmImage } from './preload'
 import Chrome, { BAR_HIDE } from './Chrome'
 import { localize, t, type I18nData } from './i18n'
-import { GlassSheen, LiquidOn, glassSurface } from './Glass'
+import { GlassSheen, GlassTint, LiquidOn, glassInk, glassSurface, type GlassTintKind } from './Glass'
 import { readGlassRects } from './GlassStage'
 
 const LANG_KEY = 'dmp-menu-lang'   // stessa chiave del menu pubblico: la lingua scelta vale ovunque
@@ -266,6 +266,7 @@ export default function CurlMenu({ data: base0, style: initialStyle, preview = f
       playback()
       peekIdle()
       scheduleInvite()
+      prepareBases()
     }
     let dpr = 1
     let W = 0, H = 0
@@ -634,7 +635,7 @@ export default function CurlMenu({ data: base0, style: initialStyle, preview = f
       canvas.style.width = `${W}px`; canvas.style.height = `${H}px`
       renderer?.resize(W, H, canvas.width, canvas.height)
       for (const t of Array.from(textures.values())) renderer?.deleteTexture(t)
-      textures.clear(); bitmaps.clear()
+      textures.clear(); bitmaps.clear(); bases.clear()
       renderer?.setPaper(styleRef.current.page.paper)
       tint.set(styleRef.current.page.paper)
       layout = layoutMenu(sctx, dataRef.current, { w: pageW, h: H, insets: insets() }, styleRef.current, { ...assetsRef.current, media: getMedia })
@@ -775,13 +776,110 @@ export default function CurlMenu({ data: base0, style: initialStyle, preview = f
       glowAt = performance.now(); glowOn = true
     }
     const hideGlow = (after = 0, dur = 160) => {
-      if (!glowEl || !glowOn) return
+      if (!glowEl || !glowOn) { clearTimeout(glowTimer); return }
       clearTimeout(glowTimer)
-      glowTimer = window.setTimeout(() => {
-        glowEl.style.transition = `opacity ${dur}ms ease-in`
+      const off = () => {
+        glowEl.style.transition = dur ? `opacity ${dur}ms ease-in` : 'none'
         glowEl.style.opacity = '0'
         glowOn = false
-      }, after)
+      }
+      if (after) glowTimer = window.setTimeout(off, after)
+      else off()
+    }
+    // Mentre il cliente impara il gesto il bagliore sta DENTRO la pagina (un
+    // pezzetto della sua texture, ridisegnato al tocco, prima che la pagina
+    // si muova): così si piega con lei girando pagina. Torna com'era a pagina
+    // ferma.
+    let baked: { tex: WebGLTexture; page: number; X: number; Y: number; w: number; h: number } | null = null
+    let restoreTimer = 0
+    /** Rimette il pezzo di pagina com'era: a pagina ferma e scheda chiusa
+     *  (ridisegnarlo costa, non deve capitare mentre qualcosa si muove). */
+    const restoreBaked = (now = false) => {
+      clearTimeout(restoreTimer)
+      if (!baked) return
+      if (!now && (drag || anim || turn || cardOpen.current)) { restoreTimer = window.setTimeout(() => restoreBaked(), 250); return }
+      const b = baked
+      baked = null
+      if (!renderer || !layout || textures.get(b.page) !== b.tex) return
+      const c = document.createElement('canvas'); c.width = b.w; c.height = b.h
+      const x = c.getContext('2d')!
+      x.setTransform(dpr, 0, 0, dpr, -b.X, -b.Y)
+      layout.paint(x, b.page, { t: animTime() })
+      renderer.updateRegion(b.tex, c, b.X, b.Y)
+      request()
+    }
+    // Il pezzo di pagina sotto ogni piatto, già col bagliore: si prepara a
+    // menu fermo (finché il cliente impara il gesto), così al tocco resta
+    // solo da caricarlo nella pagina.
+    const bases = new Map<string, { X: number; Y: number; lit: HTMLCanvasElement }>()
+    let baseIdle = 0
+    const regionKey = (r: DishRect, page: number) => `${page}|${r.dish.id}|${Math.round(r.y)}`
+    const baseFor = (r: DishRect, page: number) => {
+      const key = regionKey(r, page)
+      const hit = bases.get(key)
+      if (hit) return hit
+      const L = layout
+      if (!L) return null
+      const pad = 14 + 26 * styleRef.current.touch.strength + 6
+      const X = Math.max(0, Math.floor((r.x - pad) * dpr)), Y = Math.max(0, Math.floor((r.y - pad) * dpr))
+      const X1 = Math.min(Math.round(pageW * dpr), Math.ceil((r.x + r.w + pad) * dpr))
+      const Y1 = Math.min(Math.round(H * dpr), Math.ceil((r.y + r.h + pad) * dpr))
+      const w = X1 - X, h = Y1 - Y
+      if (w < 1 || h < 1) return null
+      const lit = document.createElement('canvas'); lit.width = w; lit.height = h
+      const g = lit.getContext('2d')!
+      g.setTransform(dpr, 0, 0, dpr, -X, -Y)
+      L.paint(g, page, { t: animTime() })
+      const k = styleRef.current.touch.strength, acc = styleRef.current.page.accent
+      const rr = Math.min(14, r.h / 2)
+      const path = () => {
+        g.beginPath()
+        g.moveTo(r.x + rr, r.y); g.arcTo(r.x + r.w, r.y, r.x + r.w, r.y + r.h, rr); g.arcTo(r.x + r.w, r.y + r.h, r.x, r.y + r.h, rr)
+        g.arcTo(r.x, r.y + r.h, r.x, r.y, rr); g.arcTo(r.x, r.y, r.x + r.w, r.y, rr); g.closePath()
+      }
+      g.shadowColor = rgba(acc, 0.12 + 0.3 * k); g.shadowBlur = (14 + 26 * k) * dpr
+      g.fillStyle = rgba(acc, 0.04 + 0.1 * k)
+      path(); g.fill()
+      g.shadowColor = 'transparent'; g.shadowBlur = 0
+      g.strokeStyle = rgba(acc, 0.1 + 0.25 * k); g.lineWidth = 1
+      path(); g.stroke()
+      const reg = { X, Y, lit }
+      bases.set(key, reg)
+      return reg
+    }
+    /** A menu fermo, uno alla volta, i pezzi dei piatti delle pagine a vista. */
+    const prepareBases = () => {
+      clearTimeout(baseIdle)
+      const visible = new Set(spread ? [index, index + 1] : [index])
+      for (const k of Array.from(bases.keys())) if (!visible.has(Number(k.split('|')[0]))) bases.delete(k)
+      if (!renderer || !layout || !styleRef.current.touch.glow || !teaching()) { bases.clear(); return }
+      const next = () => {
+        if (!layout || disposed) return
+        if (drag || anim || turn || peeking) { baseIdle = window.setTimeout(next, 400); return }
+        for (const pg of Array.from(visible)) {
+          for (const r of layout.dishRects(pg)) {
+            if (bases.has(regionKey(r, pg))) continue
+            baseFor(r, pg)
+            baseIdle = window.setTimeout(next, 40)
+            return
+          }
+        }
+      }
+      // Subito: deve essere pronto prima del primo tocco (e dell'invito a sfogliare).
+      baseIdle = window.setTimeout(next, 150)
+    }
+    const bakeGlow = (r: DishRect, page: number): boolean => {
+      const R = renderer
+      if (!R || !layout) return false
+      restoreBaked(true)
+      const tex = texture(page)
+      if (!tex) return false
+      const reg = baseFor(r, page)
+      if (!reg) return false
+      R.updateRegion(tex, reg.lit, reg.X, reg.Y)
+      baked = { tex, page, X: reg.X, Y: reg.Y, w: reg.lit.width, h: reg.lit.height }
+      request()
+      return true
     }
     /** Piatto sotto il punto (coordinate dello schermo), con la sua pagina. */
     const dishUnder = (p: Vec): { r: DishRect; right: boolean } | null => {
@@ -792,20 +890,27 @@ export default function CurlMenu({ data: base0, style: initialStyle, preview = f
       const r = layout.dishRects(page).find(q => px >= q.x && px <= q.x + q.w && p.y >= q.y && p.y <= q.y + q.h)
       return r ? { r, right } : null
     }
-    /** Il dito ha cominciato a muoversi (sfoglio o barra): il bagliore se ne va. */
+    /** Il dito ha cominciato a muoversi (sfoglio o barra). Il bagliore dentro
+     *  la pagina gira con lei; quello sopra (senza WebGL, o tocco fermo a
+     *  gesto imparato) se ne va. */
     const leaveGlow = () => {
       if (!glowOn) { clearTimeout(glowTimer); return }
-      // Mentre si impara resta un attimo, così si vede anche girando pagina.
       if (teaching()) hideGlow(Math.max(0, 260 - (performance.now() - glowAt)), 200)
-      else hideGlow(0, 110)
+      else hideGlow(0, 0)
     }
     const touchGlow = (p: Vec) => {
+      hideGlow(0, 0)   // un invito in corso si spegne subito
       if (!styleRef.current.touch.glow) return
       const u = dishUnder(p)
-      if (!u) { hideGlow(); return }
+      if (!u) return
+      if (teaching()) {
+        if (bakeGlow(u.r, spread ? index + (u.right ? 1 : 0) : index)) return
+        showGlow(u.r, u.right)   // senza WebGL: sopra la pagina
+        return
+      }
       // Gesto già imparato: solo se il dito resta fermo (niente lampi girando pagina).
-      if (teaching()) showGlow(u.r, u.right)
-      else { clearTimeout(glowTimer); glowTimer = window.setTimeout(() => { if (drag?.mode === 'undecided') showGlow(u.r, u.right) }, 120) }
+      clearTimeout(glowTimer)
+      glowTimer = window.setTimeout(() => { if (drag?.mode === 'undecided') showGlow(u.r, u.right) }, 120)
     }
 
     let inviteTimer = 0, invites = 0
@@ -932,6 +1037,8 @@ export default function CurlMenu({ data: base0, style: initialStyle, preview = f
       if (!drag || e.pointerId !== drag.pointerId) return
       const d = drag
       drag = null
+      // Bagliore dentro la pagina: via appena la pagina è ferma.
+      if (baked) restoreTimer = window.setTimeout(() => restoreBaked(), 220)
       const moved = Math.hypot(d.last.x - d.start.x, d.last.y - d.start.y)
       if (d.mode === 'undecided' && moved < 8 && e.timeStamp - d.startedAt < 500) {
         // Tocco: apre la scheda del piatto sotto il dito (la pagina si gira
@@ -949,13 +1056,15 @@ export default function CurlMenu({ data: base0, style: initialStyle, preview = f
         if (dish) {
           warmImage(dish.image)
           // Gesto imparato: da qui niente più bagliori girando pagina né inviti.
-          if (!learned && !previewRef.current) { learned = true; try { localStorage.setItem(LEARN_KEY, '1') } catch { /* memoria non disponibile */ } }
+          if (!learned && !previewRef.current) { learned = true; bases.clear(); try { localStorage.setItem(LEARN_KEY, '1') } catch { /* memoria non disponibile */ } }
           clearTimeout(inviteTimer)
           hideGlow(220, 260)
+          restoreTimer = window.setTimeout(() => restoreBaked(), 260)
           setCard(dish)
           if (trackRef.current) sendEvent(trackRef.current, 'dish_click', dish.id)
         } else {
           hideGlow(0, 120)
+          restoreBaked()
           if (chromeOpen.current) settleBar(false)   // spazio vuoto: chiude i comandi
         }
         peekIdle()
@@ -988,6 +1097,7 @@ export default function CurlMenu({ data: base0, style: initialStyle, preview = f
       const d = drag
       drag = null
       hideGlow(0, 120)
+      restoreBaked()
       if (d.mode === 'bar') { settleBar(chromeOpen.current); restoreHint() }
       if (turn) animate(turn, false)
       else peekIdle()
@@ -1084,7 +1194,7 @@ export default function CurlMenu({ data: base0, style: initialStyle, preview = f
       cancelAnimationFrame(glassRaf)
       cancelAnimationFrame(animRaf)
       clearTimeout(warmTimer); clearTimeout(resizeTimer); clearTimeout(jumpTimer); clearTimeout(peekTimer)
-      clearTimeout(glowTimer); clearTimeout(inviteTimer)
+      clearTimeout(glowTimer); clearTimeout(inviteTimer); clearTimeout(restoreTimer); clearTimeout(baseIdle)
       peeking = false
       apiRef.current = null
       canvas.removeEventListener('pointerdown', onDown)
@@ -1162,7 +1272,9 @@ export default function CurlMenu({ data: base0, style: initialStyle, preview = f
       )}
       {hint && style.chrome.hints && !preview && status !== 'loading' && pageInfo.index === 0 && (
         <LiquidOn.Provider value={liquid}>
-          <SwipeHint ref={hintRef} up={t('swipeUp', lang)} side={t('swipeSide', lang)} />
+          <GlassTint.Provider value={style.chrome.tint}>
+            <SwipeHint ref={hintRef} up={t('swipeUp', lang)} side={t('swipeSide', lang)} tint={style.chrome.tint} />
+          </GlassTint.Provider>
         </LiquidOn.Provider>
       )}
       {card && <DishCard key={card.id} dish={card} style={style} lang={lang} sequence={sequence} siblings={siblings} onClosed={onClosed} />}
@@ -1172,7 +1284,7 @@ export default function CurlMenu({ data: base0, style: initialStyle, preview = f
 
 // ── Istruzioni dei gesti (solo prima pagina, finché non si fa il primo swipe) ──
 
-const SwipeHint = forwardRef<HTMLDivElement, { up: string; side: string }>(function SwipeHint({ up, side }, ref) {
+const SwipeHint = forwardRef<HTMLDivElement, { up: string; side: string; tint: GlassTintKind }>(function SwipeHint({ up, side, tint }, ref) {
   // L'opacità sta sulla capsula stessa (un antenato semitrasparente spegnerebbe
   // la sfocatura del vetro); entra con una dissolvenza, poi la guida il gesto.
   const [shown, setShown] = useState(false)
@@ -1186,23 +1298,24 @@ const SwipeHint = forwardRef<HTMLDivElement, { up: string; side: string }>(funct
         @keyframes lito-hint-side { 0%, 100% { transform: translate3d(3px, 0, 0); opacity: .55 } 50% { transform: translate3d(-4px, 0, 0); opacity: 1 } }
       `}</style>
       <div ref={ref} className="relative flex flex-col items-center" data-glass={liquid ? '' : undefined} data-radius="22" data-panel="1"
-        style={{ ...(liquid ? {} : glassSurface()), borderRadius: 22, padding: '10px 18px 11px', gap: 5, maxWidth: 360, opacity: shown ? 1 : 0, transition: 'opacity 700ms ease' }}>
+        style={{ ...(liquid ? {} : glassSurface('light', tint)), borderRadius: 22, padding: '10px 18px 11px', gap: 5, maxWidth: 360, opacity: shown ? 1 : 0, transition: 'opacity 700ms ease' }}>
         {!liquid && <GlassSheen />}
-        <HintRow anim="lito-hint-up" icon={<path d="M2 9l6-6 6 6" />} text={up} />
-        <HintRow anim="lito-hint-side" icon={<path d="M10 2L4 8l6 6" />} text={side} soft />
+        {/* Testo del colore dei comandi: scuro sul vetro chiaro, bianco sul vetro scuro. */}
+        <HintRow anim="lito-hint-up" icon={<path d="M2 9l6-6 6 6" />} text={up} ink={glassInk(tint)} />
+        <HintRow anim="lito-hint-side" icon={<path d="M10 2L4 8l6 6" />} text={side} ink={glassInk(tint)} soft />
       </div>
     </div>
   )
 })
 
-function HintRow({ anim, icon, text, soft }: { anim: string; icon: React.ReactNode; text: string; soft?: boolean }) {
+function HintRow({ anim, icon, text, ink, soft }: { anim: string; icon: React.ReactNode; text: string; ink: string; soft?: boolean }) {
   return (
     <div className="relative flex items-center" style={{ gap: 9 }}>
       <svg width="16" height="16" viewBox="0 0 16 16" aria-hidden className="shrink-0"
-        style={{ animation: `${anim} 1.6s ease-in-out infinite`, fill: 'none', stroke: '#1d1915', strokeWidth: 1.9, strokeLinecap: 'round', strokeLinejoin: 'round' }}>
+        style={{ animation: `${anim} 1.6s ease-in-out infinite`, fill: 'none', stroke: ink, strokeWidth: 1.9, strokeLinecap: 'round', strokeLinejoin: 'round' }}>
         {icon}
       </svg>
-      <span style={{ fontFamily: SANS, fontSize: 13, fontWeight: soft ? 500 : 600, letterSpacing: '0.01em', color: soft ? 'rgba(29,25,21,0.6)' : '#1d1915' }}>{text}</span>
+      <span style={{ fontFamily: SANS, fontSize: 13, fontWeight: soft ? 500 : 600, letterSpacing: '0.01em', color: ink, opacity: soft ? 0.65 : 1 }}>{text}</span>
     </div>
   )
 }
