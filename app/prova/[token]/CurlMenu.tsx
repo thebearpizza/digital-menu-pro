@@ -750,8 +750,10 @@ export default function CurlMenu({ data: base0, style: initialStyle, preview = f
     // da solo (al massimo 3 volte, una per pagina, finché non se ne apre uno).
     const glowEl = glowRef.current
     const LEARN_KEY = 'lito-dish-opened'
+    // ?demo=1 (prove): il gesto non si "impara" mai, bagliore e invito restano.
+    const demo = new URLSearchParams(window.location.search).has('demo')
     let learned = false
-    try { learned = localStorage.getItem(LEARN_KEY) === '1' } catch { /* memoria non disponibile */ }
+    try { learned = !demo && localStorage.getItem(LEARN_KEY) === '1' } catch { /* memoria non disponibile */ }
     const teaching = () => previewRef.current || styleRef.current.touch.always || !learned
     const reducedMotion = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches
     let glowTimer = 0, glowAt = 0, glowOn = false
@@ -919,7 +921,7 @@ export default function CurlMenu({ data: base0, style: initialStyle, preview = f
       clearTimeout(inviteTimer)
       const T = styleRef.current.touch
       if (!T.invite || disposed || reducedMotion || previewRef.current) return
-      if (learned || invites >= 3 || invitedPages.has(index)) return
+      if (learned || (!demo && invites >= 3) || invitedPages.has(index)) return
       inviteTimer = window.setTimeout(() => playInvite(false), T.inviteDelay * 1000)
     }
     const playInvite = (force: boolean) => {
@@ -1056,7 +1058,7 @@ export default function CurlMenu({ data: base0, style: initialStyle, preview = f
         if (dish) {
           warmImage(dish.image)
           // Gesto imparato: da qui niente più bagliori girando pagina né inviti.
-          if (!learned && !previewRef.current) { learned = true; bases.clear(); try { localStorage.setItem(LEARN_KEY, '1') } catch { /* memoria non disponibile */ } }
+          if (!learned && !previewRef.current && !demo) { learned = true; bases.clear(); try { localStorage.setItem(LEARN_KEY, '1') } catch { /* memoria non disponibile */ } }
           clearTimeout(inviteTimer)
           hideGlow(220, 260)
           restoreTimer = window.setTimeout(() => restoreBaked(), 260)
