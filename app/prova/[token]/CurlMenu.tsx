@@ -19,7 +19,7 @@ import { CurlRenderer, constrain, solveCurl, type Rect, type Scene, type Sheet, 
 import AdminReturn from './AdminReturn'
 import FpsMeter from './FpsMeter'
 import { useRouter } from 'next/navigation'
-import { introStill, layoutMenu, mediaViews, SANS, type Dish, type Layout, type MenuData, type MediaView, type Insets } from './typeset'
+import { introStill, layoutMenu, mediaViews, SANS, type Dish, type DishRect, type Layout, type MenuData, type MediaView, type Insets } from './typeset'
 import { parseMedia } from '@/lib/menuMedia'
 import { cleanCategoryText, type CategoryTexts } from '@/lib/categoryText'
 import { parseRichText } from './richText'
@@ -173,6 +173,8 @@ export default function CurlMenu({ data: base0, style: initialStyle, preview = f
         const fc = (e.data as { focusCategory?: unknown }).focusCategory
         if (typeof fc === 'string') catFocus.current = fc
       }
+      // Personalizzazione: prova dell'invito a toccare i piatti.
+      if (msg?.type === 'lito-invite') apiRef.current?.invite()
       if (msg?.type === 'lito-media') {
         setMediaOverride(mediaViews(parseMedia(msg.pages), base0.categories.flatMap(c => c.dishes)))
         mediaFocus.current = msg.focus ? `media:${msg.focus}` : null
@@ -212,7 +214,9 @@ export default function CurlMenu({ data: base0, style: initialStyle, preview = f
     if (!seen) setHint(true)
   }, [])
   const [pageInfo, setPageInfo] = useState<PageInfo>({ index: 0, spread: false, starts: [] })
-  const apiRef = useRef<{ refresh: () => void; jump: (page: number) => void } | null>(null)
+  const apiRef = useRef<{ refresh: () => void; jump: (page: number) => void; invite: () => void } | null>(null)
+  // Bagliore sul piatto toccato e invito a toccare (sopra la pagina, senza ridisegnarla).
+  const glowRef = useRef<HTMLDivElement>(null)
   const anchorRef = useRef<string | null>(null)   // primo piatto visto: resta lì cambiando lingua
   // Scheda del piatto aperta (il tocco su un piatto la apre).
   const [card, setCard] = useState<Dish | null>(null)
@@ -261,6 +265,7 @@ export default function CurlMenu({ data: base0, style: initialStyle, preview = f
       setPageInfo({ index, spread, starts: layout.categoryStarts })
       playback()
       peekIdle()
+      scheduleInvite()
     }
     let dpr = 1
     let W = 0, H = 0
@@ -736,6 +741,114 @@ export default function CurlMenu({ data: base0, style: initialStyle, preview = f
       peeking = false; turn = null; draw()
     }
 
+    // ── Invito a toccare i piatti ─────────────────────────────────────────
+    // Un bagliore (un livello sopra la pagina, che non la ridisegna) si
+    // accende sul piatto sotto il dito: anche quando il dito si appoggia per
+    // girare pagina, finché il cliente non ha mai aperto un piatto (poi solo
+    // sui tocchi veri, salvo "sempre"). A menu fermo, un piatto si illumina
+    // da solo (al massimo 3 volte, una per pagina, finché non se ne apre uno).
+    const glowEl = glowRef.current
+    const LEARN_KEY = 'lito-dish-opened'
+    let learned = false
+    try { learned = localStorage.getItem(LEARN_KEY) === '1' } catch { /* memoria non disponibile */ }
+    const teaching = () => previewRef.current || styleRef.current.touch.always || !learned
+    const reducedMotion = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches
+    let glowTimer = 0, glowAt = 0, glowOn = false
+    const rgba = (hex: string, a: number) => {
+      const n = parseInt(hex.slice(1), 16)
+      return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${Math.max(0, Math.min(1, a)).toFixed(3)})`
+    }
+    const darkPaper = () => {
+      const n = parseInt(styleRef.current.page.paper.slice(1), 16)
+      return (0.299 * ((n >> 16) & 255) + 0.587 * ((n >> 8) & 255) + 0.114 * (n & 255)) / 255 < 0.45
+    }
+    const showGlow = (r: DishRect, right: boolean, fadeIn = 90) => {
+      if (!glowEl) return
+      clearTimeout(glowTimer)
+      const k = styleRef.current.touch.strength, acc = styleRef.current.page.accent
+      const st = glowEl.style
+      st.left = `${r.x + (right ? spineX : 0)}px`; st.top = `${r.y}px`; st.width = `${r.w}px`; st.height = `${r.h}px`
+      st.background = rgba(acc, 0.04 + 0.1 * k)
+      st.boxShadow = `0 0 ${14 + 26 * k}px ${rgba(acc, 0.12 + 0.3 * k)}, inset 0 0 0 1px ${rgba(acc, 0.1 + 0.25 * k)}`
+      st.transition = `opacity ${fadeIn}ms ease-out`
+      st.opacity = '1'
+      glowAt = performance.now(); glowOn = true
+    }
+    const hideGlow = (after = 0, dur = 160) => {
+      if (!glowEl || !glowOn) return
+      clearTimeout(glowTimer)
+      glowTimer = window.setTimeout(() => {
+        glowEl.style.transition = `opacity ${dur}ms ease-in`
+        glowEl.style.opacity = '0'
+        glowOn = false
+      }, after)
+    }
+    /** Piatto sotto il punto (coordinate dello schermo), con la sua pagina. */
+    const dishUnder = (p: Vec): { r: DishRect; right: boolean } | null => {
+      if (!layout) return null
+      const right = spread && p.x >= spineX
+      const page = spread ? index + (right ? 1 : 0) : index
+      const px = p.x - (right ? spineX : 0)
+      const r = layout.dishRects(page).find(q => px >= q.x && px <= q.x + q.w && p.y >= q.y && p.y <= q.y + q.h)
+      return r ? { r, right } : null
+    }
+    /** Il dito ha cominciato a muoversi (sfoglio o barra): il bagliore se ne va. */
+    const leaveGlow = () => {
+      if (!glowOn) { clearTimeout(glowTimer); return }
+      // Mentre si impara resta un attimo, così si vede anche girando pagina.
+      if (teaching()) hideGlow(Math.max(0, 260 - (performance.now() - glowAt)), 200)
+      else hideGlow(0, 110)
+    }
+    const touchGlow = (p: Vec) => {
+      if (!styleRef.current.touch.glow) return
+      const u = dishUnder(p)
+      if (!u) { hideGlow(); return }
+      // Gesto già imparato: solo se il dito resta fermo (niente lampi girando pagina).
+      if (teaching()) showGlow(u.r, u.right)
+      else { clearTimeout(glowTimer); glowTimer = window.setTimeout(() => { if (drag?.mode === 'undecided') showGlow(u.r, u.right) }, 120) }
+    }
+
+    let inviteTimer = 0, invites = 0
+    const invitedPages = new Set<number>()
+    const scheduleInvite = () => {
+      clearTimeout(inviteTimer)
+      const T = styleRef.current.touch
+      if (!T.invite || disposed || reducedMotion || previewRef.current) return
+      if (learned || invites >= 3 || invitedPages.has(index)) return
+      inviteTimer = window.setTimeout(() => playInvite(false), T.inviteDelay * 1000)
+    }
+    const playInvite = (force: boolean) => {
+      if (!layout || !glowEl) return
+      if (drag || anim || turn || peeking || cardOpen.current || chromeOpen.current || document.hidden) { if (!force) scheduleInvite(); return }
+      // Un piatto della pagina a vista (meglio se con foto), verso l'alto del centro.
+      let best: { r: DishRect; right: boolean; score: number } | null = null
+      const pagesOn = spread ? [index, index + 1] : [index]
+      pagesOn.forEach((pg, k) => {
+        for (const r of layout!.dishRects(pg)) {
+          if (!r.nameH || r.y < 0 || r.y + r.h > H) continue
+          const score = Math.abs(r.y + r.h / 2 - H * 0.42) - (r.dish.image ? H : 0)
+          if (!best || score < best.score) best = { r, right: k === 1, score }
+        }
+      })
+      if (!best) return
+      const pick = best as { r: DishRect; right: boolean }
+      invitedPages.add(index)
+      if (!force) invites++
+      showGlow(pick.r, pick.right, 450)
+      // Riflesso che attraversa il nome.
+      const sw = glowEl.firstElementChild as HTMLElement | null
+      if (sw && typeof sw.animate === 'function') {
+        sw.style.height = `${Math.min(pick.r.h, pick.r.nameH + 18)}px`
+        sw.style.background = `linear-gradient(100deg, transparent 0%, ${darkPaper() ? 'rgba(255,255,255,0.38)' : rgba(styleRef.current.page.accent, 0.28)} 50%, transparent 100%)`
+        sw.animate([
+          { transform: 'translateX(-110%)', opacity: 0 },
+          { transform: 'translateX(-40%)', opacity: 1, offset: 0.25 },
+          { transform: 'translateX(230%)', opacity: 0 },
+        ], { duration: 1150, delay: 300, easing: 'ease-in-out' })
+      }
+      hideGlow(1650, 650)
+    }
+
     // ── Gesti
     const pos = (e: PointerEvent): Vec => ({ x: e.clientX, y: e.clientY })
 
@@ -767,6 +880,8 @@ export default function CurlMenu({ data: base0, style: initialStyle, preview = f
       canvas.setPointerCapture(e.pointerId)
       const p = pos(e)
       drag = { pointerId: e.pointerId, start: p, last: p, samples: [{ x: p.x, y: p.y, t: e.timeStamp }], mode: 'undecided', startedAt: e.timeStamp }
+      clearTimeout(inviteTimer)
+      touchGlow(p)
     }
 
     const onMove = (e: PointerEvent) => {
@@ -778,6 +893,7 @@ export default function CurlMenu({ data: base0, style: initialStyle, preview = f
       if (drag.mode === 'undecided') {
         const dx = p.x - drag.start.x, dy = p.y - drag.start.y
         if (Math.hypot(dx, dy) < 8) return
+        leaveGlow()
         if (Math.abs(dy) > Math.abs(dx) * 1.4) {
           // Verticale: in su apre la barra, in giù la chiude.
           drag.mode = (dy < 0) !== chromeOpen.current ? 'bar' : 'none'
@@ -832,9 +948,16 @@ export default function CurlMenu({ data: base0, style: initialStyle, preview = f
         const dish = layout?.hit(page, px, d.start.y)
         if (dish) {
           warmImage(dish.image)
+          // Gesto imparato: da qui niente più bagliori girando pagina né inviti.
+          if (!learned && !previewRef.current) { learned = true; try { localStorage.setItem(LEARN_KEY, '1') } catch { /* memoria non disponibile */ } }
+          clearTimeout(inviteTimer)
+          hideGlow(220, 260)
           setCard(dish)
           if (trackRef.current) sendEvent(trackRef.current, 'dish_click', dish.id)
-        } else if (chromeOpen.current) settleBar(false)   // spazio vuoto: chiude i comandi
+        } else {
+          hideGlow(0, 120)
+          if (chromeOpen.current) settleBar(false)   // spazio vuoto: chiude i comandi
+        }
         peekIdle()
         return
       }
@@ -864,6 +987,7 @@ export default function CurlMenu({ data: base0, style: initialStyle, preview = f
       if (!drag || e.pointerId !== drag.pointerId) return
       const d = drag
       drag = null
+      hideGlow(0, 120)
       if (d.mode === 'bar') { settleBar(chromeOpen.current); restoreHint() }
       if (turn) animate(turn, false)
       else peekIdle()
@@ -893,6 +1017,7 @@ export default function CurlMenu({ data: base0, style: initialStyle, preview = f
     // piatto) e salto alla pagina di una categoria (breve dissolvenza sulla carta).
     let jumpTimer = 0
     apiRef.current = {
+      invite: () => { invitedPages.delete(index); playInvite(true) },
       refresh: () => { if (layout) relayout() },
       jump: (page: number) => {
         if (!layout || anim || drag) return
@@ -959,6 +1084,7 @@ export default function CurlMenu({ data: base0, style: initialStyle, preview = f
       cancelAnimationFrame(glassRaf)
       cancelAnimationFrame(animRaf)
       clearTimeout(warmTimer); clearTimeout(resizeTimer); clearTimeout(jumpTimer); clearTimeout(peekTimer)
+      clearTimeout(glowTimer); clearTimeout(inviteTimer)
       peeking = false
       apiRef.current = null
       canvas.removeEventListener('pointerdown', onDown)
@@ -1016,6 +1142,10 @@ export default function CurlMenu({ data: base0, style: initialStyle, preview = f
           style={{ touchAction: 'none', WebkitUserSelect: 'none', WebkitTouchCallout: 'none', opacity: status === 'loading' ? 0 : 1, transition: 'opacity 0.35s ease' }}
           aria-label={`${data.restaurantName} — ${data.menuName}`}
         />
+        <div ref={glowRef} aria-hidden className="pointer-events-none absolute overflow-hidden"
+          style={{ left: 0, top: 0, width: 0, height: 0, opacity: 0, borderRadius: 14, willChange: 'opacity' }}>
+          <div style={{ position: 'absolute', left: 0, top: 0, width: '45%', height: '100%', opacity: 0 }} />
+        </div>
         {status === 'loading' && (
           <div className="absolute inset-0 flex items-center justify-center">
             <span className="text-[10px] uppercase tracking-[0.35em]" style={{ color: style.page.accent }}>{data.restaurantName}</span>

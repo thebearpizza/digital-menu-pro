@@ -358,6 +358,16 @@ export interface MenuStyle {
     buttons: GlassLook        // vetro liquido della X e della freccia
     icon: string              // colore di X e freccia: 'auto' o #rrggbb
   }
+  /** Invito a toccare i piatti: bagliore sul piatto sotto il dito (anche
+   *  quando si gira pagina, finché il cliente non ha mai aperto un piatto;
+   *  `always` = anche dopo) e, a menu fermo, un piatto che si illumina da solo. */
+  touch: {
+    glow: boolean
+    strength: number          // 0.2 – 1
+    always: boolean
+    invite: boolean
+    inviteDelay: number       // secondi di menu fermo: 3 – 20
+  }
   /** Comandi sopra il menu (barra, lingua, istruzioni): tinta del testo e vetro liquido. */
   chrome: { tint: 'light' | 'dark'; glass: GlassLook; peek: boolean; hints: boolean }
   // Ombre dello sfoglio 0 – 1.6, velocità 0.6 – 1.6, testo che traspare dal
@@ -444,6 +454,7 @@ export const DEFAULT_STYLE: MenuStyle = {
   card: { photo: 'square', photoWidth: 84, radius: 14, titleSize: 34, glass: 0.5, showCategory: true, showSummary: true, showMore: true,
     surface: '#fffdf9', fill: 0.62, textColors: 'menu', ink: '#1d1915', soft: '#5f574d', accent: '#9a8462',
     box: '#ffffff', boxOpacity: 0.55, dim: 0.12, buttons: GLASS_PRESETS[1].look, icon: 'auto' },
+  touch: { glow: true, strength: 0.6, always: false, invite: true, inviteDelay: 6 },
   chrome: { tint: 'light', glass: GLASS_PRESETS[1].look, peek: true, hints: true },
   effects: { shadow: 1, speed: 1, showThrough: 0.03 },
   customFonts: [],
@@ -533,6 +544,7 @@ export function parseStyle(raw: unknown): MenuStyle {
   const pg = obj(r.page), hd = obj(r.head), rh = obj(r.runningHead), ct = obj(r.category), ds = obj(r.dish)
   const cx = obj(r.categoryText), cxp = obj(cx.page)
   const al = obj(r.allergens), pn = obj(r.pageNumber), tp = obj(r.textPages), cd = obj(r.card), ch = obj(r.chrome), ef = obj(r.effects)
+  const tc = obj(r.touch)
   const bg = obj(pg.background)
   // Caratteri caricati: prima si leggono (e si registrano), poi i testi che li usano.
   const customFonts = parseCustomFonts(r.customFonts)
@@ -669,6 +681,13 @@ export function parseStyle(raw: unknown): MenuStyle {
       dim: num(cd.dim, 0, 0.6, d.card.dim),
       buttons: parseGlass(cd.buttons, d.card.buttons),
       icon: cd.icon === 'auto' ? 'auto' : hex(cd.icon, d.card.icon),
+    },
+    touch: {
+      glow: bool(tc.glow, d.touch.glow),
+      strength: num(tc.strength, 0.2, 1, d.touch.strength),
+      always: bool(tc.always, d.touch.always),
+      invite: bool(tc.invite, d.touch.invite),
+      inviteDelay: num(tc.inviteDelay, 3, 20, d.touch.inviteDelay),
     },
     chrome: {
       tint: pick(ch.tint, ['light', 'dark'] as const, d.chrome.tint),

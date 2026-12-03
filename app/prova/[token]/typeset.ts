@@ -282,6 +282,8 @@ export interface Layout {
   animCacheable: boolean
   /** Piatto sotto il punto (x, y) della pagina, in coordinate della pagina. */
   hit:    (pageIndex: number, x: number, y: number) => Dish | null
+  /** Riquadri dei piatti di una pagina (bagliore al tocco, invito a toccare). */
+  dishRects: (pageIndex: number) => DishRect[]
   /** Pagina in cui inizia ogni categoria (index = posizione in data.categories). */
   categoryStarts: { index: number; name: string; page: number }[]
   /** Elemento sotto il punto (anteprima della Personalizzazione). */
@@ -289,6 +291,10 @@ export interface Layout {
   /** Piatti di una pagina (e i loro abbinamenti): per precaricarne le foto. */
   dishesOn: (pageIndex: number) => Dish[]
 }
+
+/** Riquadro di un piatto nella pagina; nameH = altezza del nome (0 se il
+ *  pezzo è la continuazione di un piatto spezzato). */
+export interface DishRect { dish: Dish; x: number; y: number; w: number; h: number; nameH: number }
 
 /** Elementi del menu che si possono toccare nell'anteprima per modificarli. */
 export type PickTarget =
@@ -1369,6 +1375,18 @@ export function layoutMenu(ctx: Ctx, data: MenuData, vp: Viewport, style: MenuSt
     return null
   }
 
+  const dishRects = (pageIndex: number): DishRect[] => {
+    const page = pages[pageIndex]
+    if (!page || page.media) return []
+    const out: DishRect[] = []
+    for (const it of page.items) {
+      if (it.block.kind !== 'dish') continue
+      const b = it.block
+      out.push({ dish: b.dish, x: m.x0 - 12 * s, y: it.y - 9 * s, w: m.cw + 24 * s, h: it.h + 18 * s, nameH: b.showHead ? nameH(b) : 0 })
+    }
+    return out
+  }
+
   // Anteprima: che cosa c'è sotto il dito (parti del piatto comprese).
   const pick = (pageIndex: number, x: number, y: number): PickTarget => {
     const page = pages[pageIndex]
@@ -1482,7 +1500,7 @@ export function layoutMenu(ctx: Ctx, data: MenuData, vp: Viewport, style: MenuSt
     return pages[index]?.media ? `media${index}` : pages[index]?.intro?.media ? `intro${index}` : BG.pages === 'all' ? 'all' : BG.pages === 'first' ? String(index === 0) : String(index > 0)
   }
 
-  return { vp, pages, paint, paperKey, animated, paintAnimated, animKey, animCacheable, hit, categoryStarts, pick, dishesOn }
+  return { vp, pages, paint, paperKey, animated, paintAnimated, animKey, animCacheable, hit, dishRects, categoryStarts, pick, dishesOn }
 }
 
 /** Immagine ferma di una foto/video di categoria (sfondo della sua pagina

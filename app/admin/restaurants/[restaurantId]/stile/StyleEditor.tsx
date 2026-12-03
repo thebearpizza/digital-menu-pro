@@ -572,6 +572,22 @@ export default function StyleEditor({ restaurantId, token, menus }: Props) {
         {st.dish.divider === 'ornament' && O('Ornamento tra i piatti', st.dish.dividerOrnament, (s, v) => { s.dish.dividerOrnament = v }, true)}
         {T('Nome del piatto', s => s.dish.name, [11, 34])}
         <Slider label="Interlinea del nome (nomi su più righe)" value={st.dish.nameLineHeight} min={1} max={1.6} step={0.01} format={v => v.toFixed(2)} onChange={v => edit(s => { s.dish.nameLineHeight = v })} />
+        <Sub>Invito a toccare i piatti</Sub>
+        <Toggle label="Il piatto si illumina sotto il dito" hint="Anche quando il dito si appoggia per girare pagina, finché il cliente non ha mai aperto un piatto: così scopre che si possono toccare. Poi solo sui tocchi veri."
+          value={st.touch.glow} onChange={v => edit(s => { s.touch.glow = v })} />
+        {st.touch.glow && (<>
+          <Slider label="Intensità del bagliore" value={st.touch.strength} min={0.2} max={1} step={0.05} format={pct} onChange={v => edit(s => { s.touch.strength = v })} />
+          <Toggle label="Anche dopo che il cliente ha aperto un piatto" hint="Il bagliore resta anche girando pagina, per sempre." value={st.touch.always} onChange={v => edit(s => { s.touch.always = v })} />
+        </>)}
+        <Toggle label="A menu fermo, un piatto si illumina da solo" hint="Dopo qualche secondo senza toccare nulla: una volta per pagina, al massimo 3 volte, e mai più dopo che il cliente ha aperto un piatto."
+          value={st.touch.invite} onChange={v => edit(s => { s.touch.invite = v })} />
+        {st.touch.invite && (
+          <Slider label="Dopo quanti secondi" value={st.touch.inviteDelay} min={3} max={20} step={1} format={v => `${Math.round(v)} s`} onChange={v => edit(s => { s.touch.inviteDelay = v })} />
+        )}
+        <button type="button" onClick={() => post({ type: 'lito-invite' })}
+          className="text-xs font-medium px-3 py-1.5 border border-gray-300 text-gray-700 hover:border-gray-500" style={{ borderRadius: 999 }}>
+          Prova l&apos;effetto nell&apos;anteprima
+        </button>
       </>)
       case 'price': return (<>
         <Choice label="Posizione" value={st.dish.pricePosition} onChange={v => edit(s => { s.dish.pricePosition = v })}
