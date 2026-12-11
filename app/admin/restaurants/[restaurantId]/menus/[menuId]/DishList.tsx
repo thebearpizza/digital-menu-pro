@@ -5,8 +5,9 @@ import { useState, useCallback, useRef, useEffect } from 'react'
 import { formatAllergensShort } from '@/lib/allergens'
 import { useAllergenCatalog } from '@/components/AllergenCatalog'
 import {
-  DndContext, closestCorners, DragEndEvent, DragStartEvent, DragOverlay,
-  PointerSensor, TouchSensor, useSensor, useSensors,
+  DndContext, closestCorners, DragEndEvent, DragStartEvent, DragOverEvent, DragOverlay,
+  PointerSensor, TouchSensor, useSensor, useSensors, pointerWithin, MeasuringStrategy,
+  defaultDropAnimationSideEffects, type CollisionDetection, type DropAnimation,
 } from '@dnd-kit/core'
 import {
   arrayMove,
@@ -117,6 +118,37 @@ function anyFieldDiffers(s: SourceDish, twins: DishTwin[]): boolean {
 
 // ── Sortable dish row ─────────────────────────────────────────────────────────
 
+/** Copia della riga del piatto che segue il dito durante il trascinamento;
+ *  con più piatti, altre schede sotto e il numero. */
+function DishDragCard({ dish, count }: { dish: Dish; count: number }) {
+  const card = 'absolute inset-0 bg-white border border-gray-200 rounded-xl shadow-md'
+  return (
+    <div className="relative w-full" style={{ animation: 'lito-lift 160ms ease-out both' }}>
+      <style>{`@keyframes lito-lift { from { transform: scale(1) rotate(0deg) } to { transform: scale(1.02) rotate(-0.6deg) } }`}</style>
+      {count > 2 && <div className={card} style={{ transform: 'translate(10px, 10px) rotate(1.6deg)' }} />}
+      {count > 1 && <div className={card} style={{ transform: 'translate(5px, 5px) rotate(0.8deg)' }} />}
+      <div className="relative bg-white border border-blue-300 rounded-xl shadow-2xl px-3 h-[84px] flex items-center gap-3 cursor-grabbing">
+        <span className="text-gray-400 text-base leading-none shrink-0">⠿</span>
+        {dish.image_url ? (
+          // eslint-disable-next-line @next/next/no-img-element
+          <img src={dish.image_url} alt="" className="w-14 h-14 rounded-xl object-cover shrink-0 border border-gray-200 bg-gray-100" draggable={false} />
+        ) : (
+          <div className="w-14 h-14 rounded-xl shrink-0 border border-gray-200 bg-gray-100" aria-hidden />
+        )}
+        <div className="flex-1 min-w-0">
+          <div className="text-sm font-medium text-gray-900 leading-snug line-clamp-2 break-words">{dish.name}</div>
+          <div className="mt-1 text-xs font-semibold text-blue-700 tabular-nums">{dish.price != null ? `€ ${Number(dish.price).toFixed(2)}` : '—'}</div>
+        </div>
+        {count > 1 && (
+          <span className="absolute -top-2.5 -right-2.5 min-w-[26px] h-[26px] px-1.5 rounded-full bg-blue-600 text-white text-xs font-bold flex items-center justify-center shadow-lg">
+            {count}
+          </span>
+        )}
+      </div>
+    </div>
+  )
+}
+
 function SortableDish({
   dish,
   selected,
@@ -128,7 +160,13 @@ function SortableDish({
   onToggle,
   onSchedule,
   deletingId,
+  ghost,
+  folded,
 }: {
+  /** Trascinamento: quanti piatti rappresenta il segnaposto (questo piatto in mano). */
+  ghost?: number
+  /** Trascinamento di più piatti: gli altri selezionati si raccolgono sotto quello in mano. */
+  folded?: boolean
   dish: Dish
   selected: boolean
   onSelect: (dish: Dish, checked: boolean) => void
@@ -144,10 +182,10 @@ function SortableDish({
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } =
     useSortable({ id: dish.id })
 
-  const style = {
+  const style: React.CSSProperties = {
     transform: CSS.Transform.toString(transform),
-    transition,
-    opacity: isDragging ? 0.5 : 1,
+    transition: [transition, 'height 220ms ease, opacity 180ms ease'].filter(Boolean).join(', '),
+    ...(folded ? { height: 0, opacity: 0, overflow: 'hidden', borderTopWidth: 0 } : {}),
   }
 
   const [kebabOpen, setKebabOpen] = useState(false)
@@ -161,6 +199,15 @@ function SortableDish({
     document.addEventListener('mousedown', onOut)
   return () => document.removeEventListener('mousedown', onOut)
   }, [kebabOpen])
+
+  // Il piatto in mano lascia una sagoma dove andrà a finire.
+  if (isDragging) return (
+    <li ref={setNodeRef} style={style} className="px-3 h-[84px] flex items-center">
+      <div className="flex-1 h-[68px] rounded-xl border-2 border-dashed border-blue-300 bg-blue-50/70 flex items-center justify-center text-xs font-medium text-blue-500">
+        {ghost && ghost > 1 ? `${ghost} piatti` : ''}
+      </div>
+    </li>
+  )
 
   return (
     <li
@@ -317,7 +364,14 @@ function SortableCategory({
   deletingId,
   selectedIds,
   onSelectDish,
+  dragId,
+  dragGroup,
+  dropTarget,
 }: {
+  dragId: string | null
+  dragGroup: string[]
+  /** Si sta trascinando un piatto sopra questa categoria (chiusa). */
+  dropTarget: boolean
   cat: string
   dishes: Dish[]
   expanded: boolean
@@ -370,7 +424,7 @@ function SortableCategory({
   const toggleActive = allActive || anyActive
 
   return (
-    <div ref={setNodeRef} style={style} className="bg-white border border-gray-200">
+    <div ref={setNodeRef} style={style} className={`bg-white border transition-shadow ${dropTarget ? 'border-blue-400 ring-2 ring-blue-300' : 'border-gray-200'}`}>
       {/* Category header — py-1 (non py-2.5): l'altezza minima della riga è
           comunque 44px, imposta dai bottoni interni (drag handle, occhio,
           kebab, freccetta — min-h/h-[44px], target tattile standard, MAI
@@ -493,6 +547,8 @@ function SortableCategory({
                     onToggle={onToggleDish}
                     onSchedule={onScheduleDish}
                     deletingId={deletingId}
+                    ghost={dragId === dish.id ? dragGroup.length : undefined}
+                    folded={dragId !== null && dragId !== dish.id && dragGroup.includes(dish.id)}
                   />
                 ))}
               </ul>
@@ -720,20 +776,103 @@ export default function DishList({
 
   // ── Unified DnD handler: categories + same-category dish reorder + cross-category move ──
 
+  // Trascinamento di piatti: il piatto (o i piatti selezionati) in mano e
+  // com'era la lista prima (per annullare). Passando su un'altra categoria il piatto ci
+  // entra subito: la categoria gli fa spazio, con l'animazione.
+  const [dragState, setDragState] = useState<{ id: string; group: string[]; origin: Dish[] } | null>(null)
+  const [overCat, setOverCat] = useState<string | null>(null)
+  const catOf = (d: Dish) => d.category ?? 'Senza categoria'
+  const catSet = useRef(new Set<string>())
+  catSet.current = new Set(categories)
+
+  // Sotto il dito: prima una riga di piatto, poi una categoria (intestazione,
+  // categoria chiusa o vuota); per le categorie trascinate, solo categorie.
+  const collision: CollisionDetection = useCallback(args => {
+    const cats = catSet.current
+    if (cats.has(String(args.active.id))) {
+      return closestCorners({ ...args, droppableContainers: args.droppableContainers.filter(c => cats.has(String(c.id))) })
+    }
+    const hits = pointerWithin(args)
+    const dishHits = hits.filter(h => !cats.has(String(h.id)))
+    if (dishHits.length) return dishHits
+    if (hits.length) return hits
+    return closestCorners({ ...args, droppableContainers: args.droppableContainers.filter(c => !cats.has(String(c.id))) })
+  }, [])
+
+  const dropAnimation: DropAnimation = {
+    duration: 240,
+    easing: 'cubic-bezier(0.2, 0.8, 0.2, 1)',
+    sideEffects: defaultDropAnimationSideEffects({ styles: { active: { opacity: '0' } } }),
+  }
+
   function handleDragStart(event: DragStartEvent) {
-    setActiveDragId(String(event.active.id))
+    const id = String(event.active.id)
+    setActiveDragId(id)
+    if (categories.includes(id)) return
+    // Più piatti selezionati: si trascinano tutti insieme, nell'ordine del menu.
+    const group = selectedIds.size > 1 && selectedIds.has(id) ? dishes.filter(d => selectedIds.has(d.id)).map(d => d.id) : [id]
+    setDragState({ id, group, origin: dishes })
+  }
+
+  /** Mette il piatto `id` nella categoria `cat`: prima di `beforeId`, oppure
+   *  all'inizio o in fondo alla categoria. */
+  const placeIn = (list: Dish[], id: string, cat: string, at: { beforeId?: string; afterId?: string; edge?: 'start' | 'end' }) => {
+    const moving = list.find(d => d.id === id)
+    if (!moving) return list
+    const without = list.filter(d => d.id !== id)
+    const moved = { ...moving, category: cat }
+    let idx = without.length
+    if (at.beforeId) idx = without.findIndex(d => d.id === at.beforeId)
+    else if (at.afterId) idx = without.findIndex(d => d.id === at.afterId) + 1
+    else {
+      const inCat = without.map((d, i) => (catOf(d) === cat ? i : -1)).filter(i => i >= 0)
+      if (inCat.length) idx = at.edge === 'start' ? inCat[0] : inCat[inCat.length - 1] + 1
+    }
+    if (idx < 0) idx = without.length
+    return [...without.slice(0, idx), moved, ...without.slice(idx)]
+  }
+
+  function handleDragOver(event: DragOverEvent) {
+    const { active, over } = event
+    const activeId = String(active.id)
+    if (!over || categories.includes(activeId)) { setOverCat(null); return }
+    const overId = String(over.id)
+    if (overId === activeId) return
+    const overIsCat = categories.includes(overId)
+    setOverCat(overIsCat && !expanded.has(overId) ? overId : null)
+    setDishes(prev => {
+      const a = prev.find(d => d.id === activeId)
+      if (!a) return prev
+      const toCat = overIsCat ? overId : (() => { const o = prev.find(d => d.id === overId); return o ? catOf(o) : null })()
+      if (!toCat || toCat === catOf(a)) return prev
+      // Categoria chiusa: ci finisce lasciando il dito (in fondo).
+      if (overIsCat && !expanded.has(overId)) return prev
+      const mid = (active.rect.current.translated?.top ?? 0) + (active.rect.current.translated?.height ?? 0) / 2
+      if (overIsCat) {
+        // Sull'intestazione: in cima; più in basso (sotto i piatti): in fondo.
+        return placeIn(prev, activeId, toCat, { edge: mid < over.rect.top + 56 ? 'start' : 'end' })
+      }
+      const below = mid > over.rect.top + over.rect.height / 2
+      return placeIn(prev, activeId, toCat, below ? { afterId: overId } : { beforeId: overId })
+    })
+  }
+
+  function handleDragCancel() {
+    setActiveDragId(null); setOverCat(null)
+    if (dragState) setDishes(dragState.origin)
+    setDragState(null)
   }
 
   async function handleDragEnd(event: DragEndEvent) {
     const { active, over } = event
     setActiveDragId(null)
-    if (!over || active.id === over.id) return
-
+    setOverCat(null)
     const activeId = String(active.id)
-    const overId   = String(over.id)
 
     // ── Category reorder ────────────────────────────────────────────────────
     if (categories.includes(activeId)) {
+      if (!over || active.id === over.id) return
+      const overId = String(over.id)
       if (!categories.includes(overId)) return
       const oldIdx = categories.indexOf(activeId)
       const newIdx = categories.indexOf(overId)
@@ -749,89 +888,52 @@ export default function DishList({
       return
     }
 
-    // ── Dish drag ───────────────────────────────────────────────────────────
-    const sourceDish = dishes.find(d => d.id === activeId)
-    if (!sourceDish) return
-    const sourceCat = sourceDish.category ?? 'Senza categoria'
-
-    // Determine target category
-    let targetCat: string
-    if (categories.includes(overId)) {
-      // Dropped directly on a category header → move to that category
+    // ── Piatti ──────────────────────────────────────────────────────────────
+    const d = dragState
+    setDragState(null)
+    if (!d) return
+    if (!over) { setDishes(d.origin); return }   // lasciato fuori: com'era
+    const overId = String(over.id)
+    let list = dishes
+    const a = list.find(x => x.id === activeId)
+    if (!a) { setDishes(d.origin); return }
+    let targetCat = catOf(a)
+    if (categories.includes(overId) && overId !== targetCat && !expanded.has(overId)) {
+      // Su una categoria chiusa: in fondo a quella categoria.
       targetCat = overId
-    } else {
-      const targetDish = dishes.find(d => d.id === overId)
-      if (!targetDish) return
-      targetCat = targetDish.category ?? 'Senza categoria'
+      list = placeIn(list, activeId, targetCat, { edge: 'end' })
+    } else if (!categories.includes(overId) && overId !== activeId) {
+      const o = list.find(x => x.id === overId)
+      if (o && catOf(o) === targetCat) list = arrayMove(list, list.indexOf(a), list.indexOf(o))
     }
+    // Gli altri piatti selezionati arrivano subito dopo quello in mano.
+    if (d.group.length > 1) {
+      const others = d.group.filter(g => g !== activeId)
+      const rest = list.filter(x => !others.includes(x.id))
+      const ai = rest.findIndex(x => x.id === activeId)
+      const moved = others.map(g => list.find(x => x.id === g)).filter((x): x is Dish => !!x).map(x => ({ ...x, category: targetCat }))
+      list = [...rest.slice(0, ai + 1), ...moved, ...rest.slice(ai + 1)]
+    }
+    const flat = categories.flatMap(c => list.filter(x => catOf(x) === c))
+    setDishes(flat)
+    if (d.group.length > 1) setSelectedIds(new Set())
 
-    if (sourceCat === targetCat) {
-      // ── Same-category reorder ─────────────────────────────────────────────
-      if (categories.includes(overId)) return  // dropped on own category header = noop
-      const catDishes = byCategory[sourceCat] ?? []
-      const oldIdx = catDishes.findIndex(d => d.id === activeId)
-      const newIdx = catDishes.findIndex(d => d.id === overId)
-      if (oldIdx === -1 || newIdx === -1) return
-      const reordered = arrayMove(catDishes, oldIdx, newIdx)
-      const newByCat  = { ...byCategory, [sourceCat]: reordered }
-      const flat = categories.flatMap(c => newByCat[c] ?? [])
-      const prev = dishes
-      setDishes(flat)
-      try {
-        await reorderDishes(restaurantId, menuId, flat.map(d => d.id))
-      } catch {
-        setDishes(prev)
-        alert('Errore nel riordino dei piatti.')
-      }
-    } else {
-      // ── Cross-category move ───────────────────────────────────────────────
-      // If the dragged dish is one of multiple selected, move all selected dishes.
-      const idsToMove = selectedIds.size > 1 && selectedIds.has(activeId)
-        ? Array.from(selectedIds)
-        : [activeId]
-      const idsSet = new Set(idsToMove)
-
-      // Remove moved dishes from all current categories
-      const newByCat: Record<string, Dish[]> = {}
-      for (const c of categories) {
-        newByCat[c] = (byCategory[c] ?? []).filter(d => !idsSet.has(d.id))
-      }
-
-      // Find insert position inside target category (after removal)
-      const targetWithout = newByCat[targetCat] ?? []
-      let insertIdx = targetWithout.length
-      if (!categories.includes(overId)) {
-        const idx = targetWithout.findIndex(d => d.id === overId)
-        if (idx !== -1) insertIdx = idx
-      }
-
-      const movingDishes = idsToMove
-        .map(id => dishes.find(d => d.id === id))
-        .filter((d): d is Dish => !!d)
-        .map(d => ({ ...d, category: targetCat }))
-
-      newByCat[targetCat] = [
-        ...targetWithout.slice(0, insertIdx),
-        ...movingDishes,
-        ...targetWithout.slice(insertIdx),
-      ]
-
-      const flat = categories.flatMap(c => newByCat[c] ?? [])
-      const prev = dishes
-      setDishes(flat)
-      // Expand the target category so the user can see the moved dish(es).
+    const was = new Map(d.origin.map(x => [x.id, catOf(x)]))
+    const changed = d.group.filter(g => was.get(g) !== targetCat)
+    const originFlat = categories.flatMap(c => d.origin.filter(x => catOf(x) === c)).map(x => x.id).join()
+    if (!changed.length && originFlat === flat.map(x => x.id).join()) return
+    try {
+      if (changed.length) await moveDishesToCategory(restaurantId, menuId, changed, targetCat, flat.map(x => x.id))
+      else await reorderDishes(restaurantId, menuId, flat.map(x => x.id))
+    } catch {
+      setDishes(d.origin)
+      alert(changed.length ? 'Errore nello spostamento del piatto.' : 'Errore nel riordino dei piatti.')
+      return
+    }
+    if (changed.length) {
       setExpanded(e => new Set(e).add(targetCat))
-      if (idsToMove.length > 1) setSelectedIds(new Set())
-
-      try {
-        await moveDishesToCategory(restaurantId, menuId, idsToMove, targetCat, flat.map(d => d.id))
-      } catch {
-        setDishes(prev)
-        alert('Errore nello spostamento del piatto.')
-        return
-      }
       // Lo stesso prodotto (stessa categoria di partenza) negli altri menu.
-      const groups = await twinsOf(prev.filter(d => idsSet.has(d.id)))
+      const groups = await twinsOf(d.origin.filter(x => changed.includes(x.id)))
       if (groups.length) setTwinPrompt({ mode: 'move', groups, category: targetCat })
     }
   }
@@ -1094,10 +1196,6 @@ export default function DishList({
     </div>
   )
 
-  const activeDishName = activeDragId && !categories.includes(activeDragId)
-    ? dishes.find(d => d.id === activeDragId)?.name ?? ''
-    : null
-  const isDraggingMultiple = activeDragId !== null && selectedIds.size > 1 && selectedIds.has(activeDragId)
 
   return (
     <div>
@@ -1359,9 +1457,12 @@ export default function DishList({
       ) : (
         <DndContext
           sensors={sensors}
-          collisionDetection={closestCorners}
+          collisionDetection={collision}
+          measuring={{ droppable: { strategy: MeasuringStrategy.Always } }}
           onDragStart={handleDragStart}
+          onDragOver={handleDragOver}
           onDragEnd={handleDragEnd}
+          onDragCancel={handleDragCancel}
         >
           <SortableContext items={categories} strategy={verticalListSortingStrategy}>
             <div ref={categoriesRef} className="space-y-4">
@@ -1391,39 +1492,26 @@ export default function DishList({
                   deletingId={deletingId}
                   selectedIds={selectedIds}
                   onSelectDish={handleSelectDish}
+                  dragId={dragState?.id ?? null}
+                  dragGroup={dragState?.group ?? []}
+                  dropTarget={overCat === cat}
                 />
               ))}
             </div>
           </SortableContext>
 
-          {/* Drag preview overlay */}
-          <DragOverlay dropAnimation={null}>
-            {activeDishName !== null && (
-              isDraggingMultiple ? (
-                <div className="relative" style={{ width: 224 }}>
-                  <div className="absolute inset-0 bg-blue-50 border border-blue-200 rounded-sm shadow"
-                    style={{ transform: 'rotate(5deg) translate(6px, -3px)' }} />
-                  <div className="absolute inset-0 bg-blue-100 border border-blue-300 rounded-sm shadow-md"
-                    style={{ transform: 'rotate(2.5deg) translate(3px, -1.5px)' }} />
-                  <div className="relative bg-white border-2 border-blue-500 shadow-2xl rounded-sm px-3 py-2.5 flex items-center gap-2">
-                    <span className="text-sm font-medium text-gray-900 truncate flex-1">{activeDishName}</span>
-                    <span className="shrink-0 bg-blue-600 text-white text-[11px] font-bold px-1.5 py-0.5 rounded-full leading-none">
-                      ×{selectedIds.size}
-                    </span>
-                  </div>
-                </div>
-              ) : (
-                <div className="bg-white border border-blue-400 shadow-xl px-3 py-2 text-sm font-medium text-gray-900 rounded-sm opacity-95">
-                  {activeDishName}
-                </div>
-              )
-            )}
+          {/* Il piatto in mano: la sua riga (più piatti: una pila col numero). */}
+          <DragOverlay dropAnimation={dropAnimation}>
+            {dragState && (() => {
+              const dish = dishes.find(d => d.id === dragState.id) ?? dragState.origin.find(d => d.id === dragState.id)
+              return dish ? <DishDragCard dish={dish} count={dragState.group.length} /> : null
+            })()}
           </DragOverlay>
         </DndContext>
       )}
 
-      {/* Floating multi-select action bar */}
-      {selectedIds.size > 0 && (
+      {/* Floating multi-select action bar (nascosta mentre si trascina) */}
+      {selectedIds.size > 0 && !dragState && (
         <div className="fixed bottom-28 left-1/2 -translate-x-1/2 z-[200] bg-gray-900 text-white shadow-2xl rounded-lg px-4 py-3 flex items-center gap-3 flex-wrap max-w-[calc(100vw-2rem)]">
           <span className="text-sm font-medium whitespace-nowrap">
             {selectedIds.size} {selectedIds.size === 1 ? 'piatto selezionato' : 'piatti selezionati'}
