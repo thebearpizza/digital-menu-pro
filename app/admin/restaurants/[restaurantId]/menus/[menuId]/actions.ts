@@ -1134,3 +1134,74 @@ export async function bulkMoveDishesToMenu(
   revalidate(restaurantId, fromMenuId)
   revalidate(restaurantId, toMenuId)
 }
+
+// ── Stesso prodotto negli altri menu (eliminazione e spostamento) ─────────────
+// "Lo stesso prodotto" = stesso nome (senza badare a maiuscole e spazi) nella
+// stessa categoria, in un altro menu del ristorante.
+
+export interface TwinGroup {
+  dishId: string
+  name:   string
+  twins:  { id: string; menuId: string; menuName: string; category: string }[]
+}
+const NO_CAT = 'Senza categoria'
+const normName = (s: string | null | undefined) => (s ?? '').trim().replace(/\s+/g, ' ').toLocaleLowerCase('it-IT')
+const catOf = (c: string | null | undefined) => (c ?? '').trim() || NO_CAT
+
+/** Per ogni piatto (nome e categoria di partenza) i suoi doppioni negli altri menu. */
+export async function findTwinsForDishes(
+  restaurantId: string,
+  menuId: string,
+  items: { dishId: string; name: string; category: string | null }[],
+): Promise<TwinGroup[]> {
+  if (!items.length) return []
+  const supabase = await createClient()
+  await verifyOwnership(supabase, restaurantId)
+  const [{ data: others }, { data: menus }] = await Promise.all([
+    supabase.from('dishes').select('id, menu_id, name, category')
+      .eq('restaurant_id', restaurantId).neq('menu_id', menuId),
+    supabase.from('menus').select('id, name').eq('restaurant_id', restaurantId),
+  ])
+  const menuName = Object.fromEntries((menus ?? []).map(m => [m.id as string, m.name as string]))
+  return items.map(it => ({
+    dishId: it.dishId,
+    name: it.name,
+    twins: (others ?? [])
+      .filter(o => normName(o.name as string) === normName(it.name) && catOf(o.category as string | null) === catOf(it.category))
+      .map(o => ({ id: o.id as string, menuId: o.menu_id as string, menuName: menuName[o.menu_id as string] ?? 'Menu', category: catOf(o.category as string | null) })),
+  })).filter(g => g.twins.length > 0)
+}
+
+/** Elimina i doppioni scelti (finiscono nel Cestino come gli altri). */
+export async function deleteTwinDishes(restaurantId: string, ids: string[]) {
+  if (!ids.length) return
+  const supabase = await createClient()
+  await verifyOwnership(supabase, restaurantId)
+  const { data, error } = await supabase.from('dishes').delete()
+    .in('id', ids).eq('restaurant_id', restaurantId).select('menu_id')
+  if (error) throw new Error(error.message)
+  for (const m of Array.from(new Set((data ?? []).map(d => d.menu_id as string)))) revalidate(restaurantId, m)
+}
+
+/** Sposta i doppioni scelti nella categoria indicata del loro menu, in fondo. */
+export async function moveTwinDishes(restaurantId: string, ids: string[], category: string) {
+  if (!ids.length) return
+  const supabase = await createClient()
+  await verifyOwnership(supabase, restaurantId)
+  const { data: rows } = await supabase.from('dishes').select('id, menu_id')
+    .in('id', ids).eq('restaurant_id', restaurantId)
+  const target = category === NO_CAT ? null : category
+  const byMenu = new Map<string, string[]>()
+  for (const r of rows ?? []) byMenu.set(r.menu_id as string, [...(byMenu.get(r.menu_id as string) ?? []), r.id as string])
+  for (const [m, dishIds] of Array.from(byMenu)) {
+    const { data: last } = await supabase.from('dishes').select('sort_order').eq('menu_id', m)
+      .order('sort_order', { ascending: false }).limit(1).maybeSingle()
+    let next = ((last?.sort_order as number | null) ?? -1) + 1
+    for (const id of dishIds) {
+      const { error } = await supabase.from('dishes')
+        .update({ category: target, sort_order: next++, updated_at: new Date().toISOString() }).eq('id', id)
+      if (error) throw new Error(error.message)
+    }
+    revalidate(restaurantId, m)
+  }
+}

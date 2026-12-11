@@ -30,12 +30,14 @@ import {
   duplicateDish, duplicateCategory, deleteCategory, renameCategory, bulkUpdateDishPrices, findDishTwins, DishTwin,
   toggleDishActive, toggleCategoryActive,
   moveDishesToCategory, bulkDeleteDishes, bulkMoveDishesToMenu, getMenuCategoriesForMove,
+  findTwinsForDishes, deleteTwinDishes, moveTwinDishes, type TwinGroup,
   updateDishSchedule, updateCategorySchedule, bulkDuplicateDishes, bulkUpdateDishSchedules,
 } from './actions'
 import { useStaggerEntrance } from '@/lib/animations'
 import { windowLabel, type CategorySchedules } from '@/lib/menuSchedule'
 import ScheduleModal from '../ScheduleModal'
 import CategoryTextModal, { type CategoryTextValue } from './CategoryTextModal'
+import TwinPromptModal from './TwinPromptModal'
 
 interface Dish {
   id: string
@@ -518,6 +520,16 @@ export default function DishList({
 }: Props) {
   // Descrizioni delle categorie e categoria di cui si scrive la descrizione.
   const [catTexts, setCatTexts] = useState<Record<string, CategoryTextValue>>(initialCategoryTexts ?? {})
+  // Lo stesso prodotto in altri menu: si chiede se eliminarlo/spostarlo anche lì.
+  const [twinPrompt, setTwinPrompt] = useState<
+    | { mode: 'delete'; groups: TwinGroup[]; ids: string[] }
+    | { mode: 'move'; groups: TwinGroup[]; category: string }
+    | null>(null)
+  const twinsOf = async (list: Dish[]): Promise<TwinGroup[]> => {
+    try {
+      return await findTwinsForDishes(restaurantId, menuId, list.map(d => ({ dishId: d.id, name: d.name, category: d.category ?? null })))
+    } catch { return [] }   // il controllo non deve bloccare l'operazione
+  }
   const [textCat, setTextCat] = useState<string | null>(null)
   const [dishes,       setDishes]       = useState(initialDishes)
   // Programmazione oraria: bersaglio della modale (piatto o categoria) e
@@ -628,16 +640,25 @@ export default function DishList({
     }
   }
 
+  /** Elimina i piatti di questo menu (finiscono nel Cestino). */
+  async function removeDishes(ids: string[]) {
+    if (ids.length === 1) await deleteDish(restaurantId, menuId, ids[0])
+    else await bulkDeleteDishes(restaurantId, menuId, ids)
+    const gone = new Set(ids)
+    const next = dishes.filter(d => !gone.has(d.id))
+    setDishes(next)
+    syncCategories(next)
+    setSelectedIds(prev => (Array.from(prev).some(id => gone.has(id)) ? new Set(Array.from(prev).filter(id => !gone.has(id))) : prev))
+  }
+
   async function handleBulkDelete() {
     const ids = Array.from(selectedIds)
-    if (!confirm(`Eliminare ${ids.length} ${ids.length === 1 ? 'piatto' : 'piatti'}? ${ids.length === 1 ? 'Resterà' : 'Resteranno'} nel Cestino per 90 giorni.`)) return
     setBulkDeleting(true)
     try {
-      await bulkDeleteDishes(restaurantId, menuId, ids)
-      const next = dishes.filter(d => !selectedIds.has(d.id))
-      setDishes(next)
-      syncCategories(next)
-      setSelectedIds(new Set())
+      const groups = await twinsOf(dishes.filter(d => selectedIds.has(d.id)))
+      if (groups.length) { setTwinPrompt({ mode: 'delete', groups, ids }); return }
+      if (!confirm(`Eliminare ${ids.length} ${ids.length === 1 ? 'piatto' : 'piatti'}? ${ids.length === 1 ? 'Resterà' : 'Resteranno'} nel Cestino per 90 giorni.`)) return
+      await removeDishes(ids)
     } catch { alert("Errore durante l'eliminazione.") }
     finally { setBulkDeleting(false) }
   }
@@ -807,7 +828,11 @@ export default function DishList({
       } catch {
         setDishes(prev)
         alert('Errore nello spostamento del piatto.')
+        return
       }
+      // Lo stesso prodotto (stessa categoria di partenza) negli altri menu.
+      const groups = await twinsOf(prev.filter(d => idsSet.has(d.id)))
+      if (groups.length) setTwinPrompt({ mode: 'move', groups, category: targetCat })
     }
   }
 
@@ -901,13 +926,12 @@ export default function DishList({
   // ── Dish CRUD ───────────────────────────────────────────────────────────────
 
   async function handleDelete(dish: Dish) {
-    if (!confirm(`Eliminare "${dish.name}"? Resterà nel Cestino per 90 giorni.`)) return
     setDeletingId(dish.id)
     try {
-      await deleteDish(restaurantId, menuId, dish.id)
-      const next = dishes.filter(d => d.id !== dish.id)
-      setDishes(next)
-      syncCategories(next)
+      const groups = await twinsOf([dish])
+      if (groups.length) { setTwinPrompt({ mode: 'delete', groups, ids: [dish.id] }); return }
+      if (!confirm(`Eliminare "${dish.name}"? Resterà nel Cestino per 90 giorni.`)) return
+      await removeDishes([dish.id])
     } catch { alert("Errore durante l'eliminazione.") }
     finally { setDeletingId(null) }
   }
@@ -1217,6 +1241,25 @@ export default function DishList({
           photoFormat={photoFormat}
           onSaved={handleSaved}
           onClose={() => { setFormOpen(false); setEditingDish(null); setFormCat(null) }}
+        />
+      )}
+
+      {twinPrompt && (
+        <TwinPromptModal
+          mode={twinPrompt.mode}
+          groups={twinPrompt.groups}
+          category={twinPrompt.mode === 'move' ? twinPrompt.category : undefined}
+          total={twinPrompt.mode === 'delete' ? twinPrompt.ids.length : undefined}
+          onCancel={() => setTwinPrompt(null)}
+          onConfirm={async twinIds => {
+            if (twinPrompt.mode === 'delete') {
+              await removeDishes(twinPrompt.ids)
+              await deleteTwinDishes(restaurantId, twinIds)
+            } else {
+              await moveTwinDishes(restaurantId, twinIds, twinPrompt.category)
+            }
+            setTwinPrompt(null)
+          }}
         />
       )}
 
